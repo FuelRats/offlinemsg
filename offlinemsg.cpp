@@ -8,6 +8,9 @@
  * Designed to work with the m_offlinemsg UnrealIRCd module which
  * intercepts PRIVMSGs to offline users and creates memos automatically.
  *
+ * If the target account has online sessions (e.g. a grouped nick), the
+ * memo is delivered immediately via MSGAS and marked as read.
+ *
  * Requires the MSGAS command (from m_cnotice) to be available on the
  * IRCd with CMD_USER flag for ULine clients.
  *
@@ -35,6 +38,25 @@ public:
 	{
 	}
 
+	void OnMemoSend(const Anope::string &source, const NickCore *nc, Memo *m) anope_override
+	{
+		if (nc->users.empty())
+			return;
+
+		BotInfo *nickserv = BotInfo::Find("NickServ", true);
+		if (!nickserv)
+			return;
+
+		for (std::list<User *>::const_iterator it = nc->users.begin(); it != nc->users.end(); ++it)
+		{
+			User *u = *it;
+			UplinkSocket::Message(nickserv) << "MSGAS " << m->sender
+				<< " " << u->nick << " :" << m->text;
+		}
+
+		m->unread = false;
+	}
+
 	void OnUserLogin(User *u) anope_override
 	{
 		const NickCore *nc = u->Account();
@@ -55,14 +77,17 @@ public:
 		{
 			Memo *m = mi->GetMemo(i);
 
-			/* Send via MSGAS with ISO 8601 timestamp */
-			Anope::string timestamp = FormatTime(m->time);
-			UplinkSocket::Message(nickserv) << "MSGAS " << m->sender
-				<< " " << u->nick << " " << timestamp << " :" << m->text;
+			if (m->unread)
+			{
+				/* Send via MSGAS with ISO 8601 timestamp */
+				Anope::string timestamp = FormatTime(m->time);
+				UplinkSocket::Message(nickserv) << "MSGAS " << m->sender
+					<< " " << u->nick << " " << timestamp << " :" << m->text;
+				++delivered;
+			}
 
 			FOREACH_MOD(OnMemoDel, (nc->display, mi, m));
 			mi->Del(i);
-			++delivered;
 		}
 
 		if (delivered > 0)
